@@ -119,17 +119,17 @@ public class SeckillService {
     // }
 
     public void doSeckill(Long userId, Long goodsId) {
-        // 1. Redis中预减库存
+        // 库存 key 使用商品 id，与预热时的 goodsId 一致。
+        // Redis DECR 在 key 不存在时会创建 key 并返回 -1，不能靠返回值判断商品是否存在。
         String stockKey = SECKILL_STOCK_KEY_PREFIX + goodsId;
-        // 使用DECR命令，原子性地将库存-1，并返回更新后的库存值
-        Long stock = redisTemplate.opsForValue().decrement(stockKey);
-        if(stock == null) {
-            // 如果key不存在，说明秒杀商品不存在
+        if (!Boolean.TRUE.equals(redisTemplate.hasKey(stockKey))) {
             throw new GlobalException(ResultCode.SECKILL_GOODS_NOT_FOUND);
         }
-        if(stock < 0) {
-            // 如果库存小于0，说明商品已售罄
-            redisTemplate.opsForValue().increment(stockKey);
+        Long stock = redisTemplate.opsForValue().decrement(stockKey);
+        if (stock == null || stock < 0) {
+            if (stock != null) {
+                redisTemplate.opsForValue().increment(stockKey);
+            }
             throw new GlobalException(ResultCode.SECKILL_STOCK_EMPTY);
         }
 
@@ -169,7 +169,7 @@ public class SeckillService {
         // 2. 遍历商品列表，存入Redis
         for(SeckillGoods seckillGoods : list) {
             // 构造库存的Key
-            String stockKey = SECKILL_STOCK_KEY_PREFIX + seckillGoods.getId();
+            String stockKey = SECKILL_STOCK_KEY_PREFIX + seckillGoods.getGoodsId();
             // 将库存数量存入Redis
             redisTemplate.opsForValue().set(stockKey, String.valueOf(seckillGoods.getStockCount()));
             // 将整个商品对象序列化为JSON字符串，存入Redis
