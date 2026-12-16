@@ -1,13 +1,13 @@
 # 高并发秒杀系统 React + SpringBoot WebService(seckill-project)
 
-本项目是一个为期两个月的实习项目，旨在开发一个完整的高并发秒杀系统。系统采用前后端分离架构，技术栈为 React + Spring Boot。本项目致力于通过前端优化、后端服务化以及引入多种高并发解决方案，来提升系统的性能、稳定性和安全性，确保在高流量的秒杀场景下能够稳定运行。
+这是一个个人练习用的秒杀示例。前后端分离，技术栈是 React 和 Spring Boot。秒杀请求先在 Redis 里预减库存，再通过 RabbitMQ 异步写订单。
 
 ## 1. 主要功能与成果 (Key Features & Achievements)
 
-* **前端优化**: 使用 React 重构前端页面，提升用户体验，采用页面静态化技术减少服务器压力
-* **登录安全**: 优化 Login 模块，集成 Authentication & Authorization（如JWT），保障用户身份验证与权限控制 
-* **高并发优化**: 研究并应用如缓存、异步处理、分布式锁等高并发方案，提高系统吞吐量
-* **数据持久层**: 使用 MyBatis/Hibernate 管理数据库操作，优化SQL查询效率
+* **前端**: 使用 React 构建页面。页面静态化只写在 `docs/static-page-proposal.md`，当前代码没有做预渲染
+* **登录**: 注册和登录使用 JWT
+* **秒杀**: Redis 预减库存，RabbitMQ 异步下单
+* **数据持久层**: 使用 Spring Data JPA（Hibernate）访问 MySQL
 * **防超售机制**: 设计并实现库存预扣减、乐观锁等策略，有效防止商品超卖问题
 
 ## 2. 技术栈 (Technology Stack)
@@ -16,17 +16,16 @@
 * **React**: 用于构建用户界面的主流 JavaScript 库
 * **Axios**: 用于处理前后端之间的 HTTP 网络请求
 * **NPM**: Node.js 包管理器
-* **页面静态化**: 降低服务器渲染压力，提升CDN命中率
 
 2.2 **后端 (Backend)**
 * **Spring Boot**: 主流的 Java 应用开发框架，用于快速构建后端服务
 * **Maven**: Java 项目构建与依赖管理工具
-* **MyBatis/Hibernate**: ORM 框架，用于简化数据库操作
+* **Spring Data JPA / Hibernate**: 访问 MySQL。项目里没有 MyBatis
 * **JWT**: 用于实现用户认证与授权的 JSON Web Token 方案
 
 2.3 **高并发中间件 (Middleware for High Concurrency)**
-* **Redis**: 高性能内存数据库，用于实现缓存和分布式锁
-* **RabbitMQ/Kafka**: 消息队列，用于实现服务解耦、流量削峰和异步下单
+* **Redis**: 缓存秒杀库存，并用一个集合记录已经抢到的用户。代码里没有分布式锁
+* **RabbitMQ**: 异步创建订单。项目里没有 Kafka
 
 2.4 **数据库 (Database)**
 * **MySQL**: 关系型数据库，用于核心数据的持久化存储
@@ -39,33 +38,57 @@
 
 ![System Architecture Diagram](docs/images/Database_ER_Diagram.png?v=2)
 
-## 5. 性能测试报告 (Performance Test Report)
+## 5. 性能测试 (Load Test)
 
-为了验证高并发优化方案的有效性，使用 Apache JMeter 对优化前后的秒杀接口进行了压力测试。
+以前 README 里的对比表把非 2xx 都算成错误，所以错误率大约是 99.9%。对照当时的 `results_optimized.csv`：10850 次请求里 9 次 HTTP 200，10840 次 HTTP 400，另有 1 次连接异常。仓库里的 `tokens.csv` 只有 9 个不同的 JWT，和这 9 次成功对得上。HTTP 400 是售罄或重复购买，不是接口挂了。旧表、旧截图，以及“吞吐提升 34%”这个结论，这里不再沿用。下面是按当前代码重测的一次结果。
 
-**测试配置:**
-* **并发用户数:** 200
-* **测试持续时间:** 10 秒
-* **测试接口:** `POST /api/seckill/do_seckill`
+**环境（单机，压测机和应用在一起）：**
 
-### 测试结果对比
+* 虚拟机：4 vCPU（Intel Xeon，KVM），15 GiB 内存，Ubuntu 24.04
+* MySQL 8.0.46、Redis 7.0.15、RabbitMQ 3.12.1、应用（JDK 21）、JMeter 5.6.3
+* `spring.jpa.show-sql=true` 保持开启
+* 接口：`POST /api/seckill/do_seckill`，请求体 `{"goodsId":2}`，该商品种子库存是 10
+* 200 个线程，1 秒内启动，持续 10 秒。每个线程固定使用一个 JWT，共 200 个用户
+* 计划：`seckill-test.jmx`。HTTP 200 算受理；业务码 500101（售罄）和 500102（重复购买）算预期结果，不算错误；其他响应算错误
 
-| 版本 | 架构 | 吞吐量 (QPS) | 平均响应时间 (ms) | 错误率 (%) |
-| :--- | :--- | :--- | :--- | :--- |
-| **基准版** | `直接操作数据库` | `810.23/秒` | `234.15 ms` | `99.88%` |
-| **最终优化版** | `Redis + MQ 异步` | `1088.59/秒` | `173.31 ms` | `99.92%` |
+**这一次的结果**（JMeter 报告里的 statistics；p95、p99 是默认的第 95、99 百分位）：
 
-### 基准版测试报告
+| 分类 | 请求数 | 占比 | 平均响应 (ms) | p95 (ms) | p99 (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 受理（HTTP 200） | 10 | 0.04% | 90.90 | 119 | 119 |
+| 售罄（500101） | 22668 | 99.96% | 80.01 | 128 | 277 |
+| 重复购买（500102） | 0 | 0 | — | — | — |
+| 其他错误 | 0 | 0 | — | — | — |
+| 合计 | 22678 | 100% | 80.02 | 128 | 277 |
 
-![Baseline Test Report](docs/images/report_baseline.png)
+合计吞吐 2308.66 请求/秒。受理只有 10 笔，都发生在库存减完之前，所以不单独写成吞吐。
 
-### 最终优化版测试报告
+库存一旦减到 0，接口会先返回售罄，不会再到“重复购买”。所以这次 10 秒里没有 500102。库存还够时，同一用户再请求一次会返回 500102；压测前用一个用户确认过。
 
-![Optimized Test Report](docs/images/report_optimized.png)
+**超卖核对**（RabbitMQ 队列清空之后）：
 
-### 结论
+| 项 | 结果 |
+| :--- | :--- |
+| goods 2 初始库存 | 10 |
+| `seckill_goods.stock_count` | 0 |
+| `seckill_order` 行数 | 10 |
+| `order_info` 中 goods_id=2 的行数 | 10 |
+| Redis `seckill:stock:2` | 0 |
+| Redis 已购用户数 | 10 |
+| goods 3 / goods 4 的库存 | 50 / 100，没有变化 |
 
-通过引入 Redis 缓存，成功地将秒杀系统的性能瓶颈从缓慢的数据库操作，转移到了速度极快的内存操作上。这不仅让系统的处理能力（吞吐量）提升了 34%，也让用户体验（响应时间）变得更好，同时还保证了业务逻辑的正确性
+订单数等于卖出数量，库存没有变成负数。goods 3 和 goods 4 没有被动到。
+
+这是同一台机器上的一次运行，不能当成多机或优化前后的对比。同步写数据库的旧实现已经注释掉，这次没有重跑它。
+
+重跑前需要自行准备 MySQL、Redis、RabbitMQ，并把 goods 2 的库存恢复到 10、清掉它的订单和 Redis 键 `seckill:stock:2`、`seckill:users:2`。否则库存已是 0，请求都会是售罄。
+
+```bash
+python3 loadtest/prepare_tokens.py 200 loadtest/tokens.csv
+jmeter -n -t seckill-test.jmx -l loadtest/results.jtl
+```
+
+原始计数见 `loadtest/results.md`。
 
 ## 6. 快速启动 (Quick Start)
 
